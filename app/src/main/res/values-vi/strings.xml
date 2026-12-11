@@ -1,0 +1,65 @@
+<resources>
+    <string name="downloads_channel">Tải nhạc</string>
+
+    <string name="login_intro">Đăng nhập YouTube Music bằng một phiên riêng của app. App không dùng tài khoản Google đã có trên máy và không chia sẻ phiên với ứng dụng nào khác.</string>
+    <string name="login_button">Đăng nhập Google</string>
+    <string name="login_failed">Đăng nhập không thành công: %1$s</string>
+    <string name="session_expired">Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.</string>
+
+    <string name="tab_home">Home</string>
+    <string name="tab_library">Thư viện</string>
+    <string name="tab_search">Tìm kiếm</string>
+    <string name="home_empty">Home trống</string>
+    <string name="lib_songs">Bài hát</string>
+    <string name="lib_playlists">Playlist</string>
+    <string name="lib_albums">Album</string>
+    <string name="lib_downloaded">Đã tải</string>
+    <string name="liked_empty">Chưa có bài nào được thích</string>
+    <string name="playlists_empty">Chưa có playlist nào</string>
+    <string name="albums_empty">Chưa lưu album nào</string>
+    <string name="downloads_empty">Chưa tải bài nào.\nBấm nút tải trong màn phát nhạc hoặc trên trang album/playlist.</string>
+    <string name="download_failed">Lỗi</string>
+    <string name="search_hint">Tìm bài hát</string>
+    <string name="search_empty">Không tìm thấy bài nào</string>
+    <string name="collection_empty">Không có bài nào</string>
+    <string name="download_all">Tải tất cả</string>
+
+    <string name="error_prefix">Lỗi: %1$s</string>
+    <string name="retry">Thử lại</string>
+    <string name="loading">Đang tải…</string>
+    <string name="live">TRỰC TIẾP</string>
+    <string name="sleep_minutes">%1$d phút</string>
+    <string name="sleep_hour">1 giờ</string>
+    <string name="sleep_end_of_track">Hết bài này</string>
+    <string name="sleep_end_short">hết bài</string>
+    <string name="sleep_off">Tắt hẹn giờ</string>
+    <string name="no_lyrics">Không có lời cho bài này</string>
+
+    <string name="settings">Cài đặt</string>
+    <string name="settings_account">Tài khoản</string>
+    <string name="sign_out">Đăng xuất</string>
+    <string name="settings_playback">Phát nhạc</string>
+    <string name="normalize_title">Cân bằng âm lượng</string>
+    <string name="normalize_desc">Giảm âm lượng bài thu quá to theo số đo của YouTube, để các bài nghe đều nhau.</string>
+    <string name="settings_lyrics">Lời bài hát</string>
+    <string name="lrclib_title">Lời đồng bộ từ LRCLib</string>
+    <string name="lrclib_desc">Gửi tên bài và nghệ sĩ tới lrclib.net (không gửi gì về tài khoản). Tắt thì chỉ dùng lời thường của YouTube Music.</string>
+    <string name="settings_offline">Tải offline</string>
+    <string name="wifi_only_title">Chỉ tải khi dùng Wi-Fi</string>
+    <string name="wifi_only_desc">Không tốn dữ liệu di động. Bài đang chờ sẽ tự tải khi có Wi-Fi.</string>
+    <string name="downloaded_size">Nhạc đã tải</string>
+    <string name="settings_storage">Bộ nhớ</string>
+    <string name="cache_size">Cache nghe gần đây (tối đa 200 MB)</string>
+    <string name="clear_cache">Xóa cache nghe gần đây</string>
+
+    <string name="err_no_stream">YouTube không có luồng âm thanh phát được cho bài này</string>
+    <string name="err_refused">YouTube không cho phát bài này: %1$s</string>
+    <string name="err_offline">Không có kết nối mạng</string>
+    <string name="err_timeout">Mạng chậm, YouTube không trả lời kịp</string>
+    <string name="err_ssl">Kết nối không an toàn bị chặn (mạng công cộng?)</string>
+    <string name="err_http">YouTube trả lỗi (%1$s)</string>
+    <string name="err_unknown">Lỗi không rõ</string>
+    <string name="err_play_offline">Mất kết nối mạng, sẽ tự thử lại</string>
+    <string name="err_play_timeout">Mạng chậm, sẽ tự thử lại</string>
+    <string name="err_play_http">YouTube từ chối luồng nhạc, sẽ tự thử lại</string>
+</resources>
