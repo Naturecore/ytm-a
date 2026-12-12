@@ -20,6 +20,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.graphics.graphicsLayer
@@ -49,6 +52,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -182,11 +188,6 @@ fun MiniPlayer(s: PlayerUiState, onExpand: () -> Unit) {
     }
     val duration = s.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(t.colors.rule)) {
-            if (duration > 0 && !s.live) {
-                Box(Modifier.fillMaxWidth((s.position.toFloat() / duration).coerceIn(0f, 1f)).height(1.dp).background(t.colors.ink))
-            }
-        }
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onExpand).padding(start = Gutter, end = 8.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -203,6 +204,13 @@ fun MiniPlayer(s: PlayerUiState, onExpand: () -> Unit) {
             }
             IconButton(if (s.playing) AppIcons.Pause else AppIcons.Play, s::togglePlay)
             IconButton(AppIcons.Next, { s.controller.seekToNext() })
+        }
+        // The progress is the rule between the mini player and the tabs: drawn on paper on both sides, it
+        // stays legible, where a line on the dock's top edge sank into whatever artwork scrolled behind it.
+        Box(Modifier.fillMaxWidth().padding(horizontal = Gutter).height(1.dp).background(t.colors.rule)) {
+            if (duration > 0 && !s.live) {
+                Box(Modifier.fillMaxWidth((s.position.toFloat() / duration).coerceIn(0f, 1f)).height(1.dp).background(t.colors.ink))
+            }
         }
     }
 }
@@ -240,13 +248,21 @@ fun NowPlaying(
         var playlistOpen by remember { mutableStateOf(false) }
         // Artwork and lyrics side by side: swipe the cover sideways to read the lyrics, and back.
         val pager = rememberPagerState(initialPage = if (showLyrics) 1 else 0) { 2 }
-        LaunchedEffect(pager.currentPage) { onShowLyrics(pager.currentPage == 1) }
+        // Remember the side only once a swipe has settled: reporting it mid-swipe recomposed the whole
+        // screen halfway through the gesture.
+        LaunchedEffect(pager.settledPage) { onShowLyrics(pager.settledPage == 1) }
+        // 0 on the cover, 1 on the lyrics, in between while swiping: the label and marks follow the finger.
+        val swipe = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Box(Modifier.align(Alignment.CenterStart).offset(x = (-10).dp)) { IconButton(AppIcons.ChevronDown, onCollapse) }
+            val kicker = t.type.kicker.copy(fontSize = 15.sp, letterSpacing = 0.12.em)
             Text(
-                stringResource(if (pager.currentPage == 1) R.string.lyrics else R.string.now_playing).uppercase(),
-                style = t.type.kicker.copy(fontSize = 15.sp, letterSpacing = 0.12.em), color = t.colors.inkMuted,
-                modifier = Modifier.align(Alignment.Center),
+                stringResource(R.string.now_playing).uppercase(), style = kicker, color = t.colors.inkMuted,
+                modifier = Modifier.align(Alignment.Center).graphicsLayer { alpha = (1f - swipe * 2f).coerceIn(0f, 1f) },
+            )
+            Text(
+                stringResource(R.string.lyrics).uppercase(), style = kicker, color = t.colors.inkMuted,
+                modifier = Modifier.align(Alignment.Center).graphicsLayer { alpha = (swipe * 2f - 1f).coerceIn(0f, 1f) },
             )
             Row(Modifier.align(Alignment.CenterEnd).offset(x = 10.dp)) {
                 IconButton(AppIcons.Queue, { queueOpen = true }, tint = t.colors.inkMuted, contentDescription = stringResource(R.string.queue))
@@ -264,25 +280,31 @@ fun NowPlaying(
                 onDismiss = { playlistOpen = false },
             )
         }
-        Spacer(Modifier.weight(0.6f))
-        HorizontalPager(pager, Modifier.fillMaxWidth().aspectRatio(1f), pageSpacing = Gutter, beyondViewportPageCount = 1) { page ->
+        // Free height is shared by the gaps above the cover, around the title block and below the controls,
+        // so none of them grows on its own on tall screens.
+        Spacer(Modifier.weight(1f))
+        HorizontalPager(
+            pager, Modifier.fillMaxWidth().aspectRatio(1f),
+            pageSpacing = Gutter, beyondViewportPageCount = 1,
+            // A short, quick swipe is enough to turn the page; the settle is a soft spring without bounce.
+            flingBehavior = PagerDefaults.flingBehavior(
+                pager,
+                snapPositionalThreshold = 0.25f,
+                snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            ),
+        ) { page ->
+            // The page leaving fades a little, so the two sides cross over instead of sliding as blocks.
+            val fade = Modifier.fillMaxSize().graphicsLayer {
+                alpha = 1f - (kotlin.math.abs(page - swipe) * 0.6f).coerceIn(0f, 0.6f)
+            }
             if (page == 0) {
-                Artwork(s.metadata.artworkUri?.toString(), Modifier.fillMaxSize().softShadow(18.dp))
+                Artwork(s.metadata.artworkUri?.toString(), fade.softShadow(18.dp))
             } else {
-                LyricsPanel(s, vm)
+                Box(fade) { LyricsPanel(s, vm) }
             }
         }
-        // Two small marks under the cover show which side is up and that there is another.
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.Center) {
-            repeat(2) { i ->
-                val on = pager.currentPage == i
-                Box(
-                    Modifier.padding(horizontal = 3.dp).size(width = if (on) 14.dp else 5.dp, height = 2.dp)
-                        .background(if (on) t.colors.ink else t.colors.rule),
-                )
-            }
-        }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.weight(0.4f))
         MarqueeText(s.metadata.title?.toString().orEmpty(), t.type.headline, t.colors.ink)
         Spacer(Modifier.height(6.dp))
         // Artist and album share one size; each opens its page.
@@ -301,6 +323,8 @@ fun NowPlaying(
             Modifier.clickable(enabled = s.error == null && !s.metadata.albumTitle.isNullOrBlank(), onClick = onOpenAlbum),
         )
         Spacer(Modifier.height(24.dp))
+        // The title block sits nearer the cover than the seek bar: part of the free height goes here.
+        Spacer(Modifier.weight(0.6f))
         // Until the stream is open it is unknown whether this is a song or a livestream: keep the space
         // empty (same height either way) and fade in the seek bar or the LIVE badge once known.
         val mode = when {
@@ -341,7 +365,7 @@ fun NowPlaying(
             IconButton(AppIcons.Next, { s.controller.seekToNext() }, size = 56.dp)
             Toggle(if (s.repeat == Player.REPEAT_MODE_ONE) AppIcons.RepeatOne else AppIcons.Repeat, s.repeat != Player.REPEAT_MODE_OFF, s::cycleRepeat)
         }
-        Spacer(Modifier.weight(0.6f))
+        Spacer(Modifier.weight(1f))
         // Secondary actions sit on a rule at the foot of the page.
         Rule()
         Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -610,6 +634,9 @@ private fun LyricsPanel(s: PlayerUiState, vm: MainViewModel) {
     }
 }
 
+/** How long the lyrics stay where the reader scrolled them before following the song again. */
+private const val LyricsHoldMs = 4000L
+
 @Composable
 private fun SyncedLyrics(lyrics: Lyrics, s: PlayerUiState) {
     val t = LocalAppTheme.current
@@ -617,7 +644,18 @@ private fun SyncedLyrics(lyrics: Lyrics, s: PlayerUiState) {
     // Current line: the last one stamped ≤ the position (0.3 s early to offset the update lag).
     val current = lines.indexOfLast { it.timeMs <= s.position + 300 }
     val list = rememberLazyListState()
-    LaunchedEffect(current) { if (current >= 0) list.animateScrollToItem((current - 1).coerceAtLeast(0)) }
+    // Follow the song, except while the reader is scrolling and for a few seconds after: then it returns
+    // to the current line on its own.
+    var lastTouch by remember { mutableLongStateOf(0L) }
+    val interaction by list.interactionSource.interactions.collectAsState(null)
+    LaunchedEffect(interaction) { if (interaction is DragInteraction) lastTouch = System.currentTimeMillis() }
+    val dragging = list.interactionSource.collectIsDraggedAsState().value
+    LaunchedEffect(current, dragging) {
+        if (current < 0 || dragging) return@LaunchedEffect
+        val idle = System.currentTimeMillis() - lastTouch
+        if (idle < LyricsHoldMs) delay(LyricsHoldMs - idle)
+        list.animateScrollToItem((current - 1).coerceAtLeast(0))
+    }
     LazyColumn(Modifier.fillMaxSize().fadeEdges(48.dp, vertical = true), state = list, contentPadding = PaddingValues(vertical = 40.dp)) {
         itemsIndexed(lines) { i, line ->
             val now = i == current

@@ -179,16 +179,27 @@ fun Modifier.softShadow(elevation: Dp, shape: Shape = RectangleShape, strength: 
 fun Modifier.upwardShadow(height: Dp = 14.dp): Modifier = composed {
     val t = LocalAppTheme.current
     val tint = t.colors.shadow
+    // On dark paper a faint shadow vanishes: it needs to be deeper and taller, and the layer's top edge
+    // gets a hairline of light, like the lit edge of a raised sheet.
+    val dark = t.colors.isDark
+    val strength = if (dark) 5f else 1f
+    val tall = if (dark) 1.6f else 1f
+    val edge = t.colors.ink.copy(alpha = 0.08f)
     drawBehind {
-        val h = height.toPx()
+        val h = height.toPx() * tall
         drawRect(
             Brush.verticalGradient(
-                0f to tint.copy(alpha = 0f), 0.7f to tint.copy(alpha = 0.035f), 1f to tint.copy(alpha = 0.08f),
+                0f to tint.copy(alpha = 0f),
+                0.7f to tint.copy(alpha = (0.035f * strength).coerceAtMost(1f)),
+                1f to tint.copy(alpha = (0.08f * strength).coerceAtMost(1f)),
                 startY = -h, endY = 0f,
             ),
             topLeft = Offset(0f, -h),
             size = Size(size.width, h),
         )
+    }.drawWithContent {
+        drawContent()
+        if (dark) drawRect(edge, size = Size(size.width, 1.dp.toPx()))
     }
 }
 

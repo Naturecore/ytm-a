@@ -2,6 +2,7 @@ package com.ytma.app.ui
 
 import androidx.annotation.StringRes
 import com.ytma.app.R
+import com.ytma.app.YtmApp
 import androidx.compose.ui.res.stringResource
 import android.Manifest
 import android.app.Activity
@@ -196,6 +197,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Downloads left unfinished when the app was killed continue once it is back in front.
+        (application as YtmApp).downloads.resumePending()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         future.addListener({ controller = future.get() }, MoreExecutors.directExecutor())
@@ -294,10 +297,9 @@ private fun AppShell(
                 }
             }
             // The dock (mini player + tabs) floats over the page: a soft shadow above it instead of a rule.
-            Column(Modifier.zIndex(1f).upwardShadow().background(LocalAppTheme.current.colors.paper)) {
+            Column(Modifier.zIndex(1f).upwardShadow().background(LocalAppTheme.current.colors.raised)) {
                 if (player != null && player.hasItem) {
                     MiniPlayer(player, onExpand = { expanded = true })
-                    Rule(Modifier.padding(horizontal = Gutter))
                 }
                 TabBar(tab) { tab = it; stack.clear() }
             }
@@ -338,9 +340,12 @@ private sealed interface Page {
 
 /** Bottom bar: thin icons only; the current tab in ink, the rest muted. */
 /** Consumes every pointer event over this element so nothing beneath it receives them. */
+// Being hit by a pointer input node is enough to keep a touch from reaching the siblings underneath
+// (pointer input is not shared with siblings by default). It must not consume anything: drag detectors
+// inside, like the cover/lyrics pager, cancel their touch-slop check when the Final pass is consumed.
 private fun Modifier.swallowTouches(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
-        while (true) awaitPointerEvent(PointerEventPass.Final).changes.forEach { it.consume() }
+        while (true) awaitPointerEvent()
     }
 }
 

@@ -43,6 +43,11 @@ data class AppColors(
     val inkMuted: Color,
     /** Hairline rules and outlines. */
     val rule: Color,
+    /**
+     * Surface of the dock (mini player and tabs) floating over the page. Same as [paper] in light mode,
+     * where the shadow sets it apart; a step lighter in dark mode, where a shadow on near-black hardly shows.
+     */
+    val raised: Color,
     /** Tint of the soft shadow under floating layers (mini player dock, menus, large covers). */
     val shadow: Color,
     val error: Color,
@@ -144,6 +149,7 @@ object Themes {
             ink = Color(0xFF1C1B18),
             inkMuted = Color(0xFF6F6A60),
             rule = Color(0xFFE4DED3),
+            raised = Color(0xFFF6F3EC),
             shadow = Color(0xFF4A3A22),
             error = Color(0xFFA2392A),
         ),
@@ -158,9 +164,11 @@ object Themes {
             isDark = true,
             paper = Color(0xFF131210),
             sheet = Color(0xFF1E1C19),
-            ink = Color(0xFFEAE4D8),
-            inkMuted = Color(0xFF989287),
+            // Warm off-white kept well below pure white: full-strength text on near-black glares.
+            ink = Color(0xFFD5CEC1),
+            inkMuted = Color(0xFF8E887D),
             rule = Color(0xFF292723),
+            raised = Color(0xFF1C1B18),
             shadow = Color(0xFF000000),
             error = Color(0xFFE07F6B),
         ),

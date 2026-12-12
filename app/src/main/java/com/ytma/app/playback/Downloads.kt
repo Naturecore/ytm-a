@@ -68,7 +68,10 @@ class Downloads(
 
     init {
         manager.addListener(object : DownloadManager.Listener {
-            override fun onInitialized(downloadManager: DownloadManager) = refresh()
+            override fun onInitialized(downloadManager: DownloadManager) {
+                refresh()
+                resumePending()
+            }
             override fun onDownloadChanged(downloadManager: DownloadManager, download: Download, finalException: Exception?) = refresh()
             override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) = refresh()
         })
@@ -93,6 +96,21 @@ class Downloads(
             live[item.track.videoId]?.let { item.copy(state = it.state, percent = it.percentDownloaded.coerceAtLeast(0f), bytes = it.bytesDownloaded) } ?: item
         }.reversed()
         completed = _items.value.filter { it.done }.map { it.track.videoId }.toSet()
+    }
+
+    /**
+     * Restarts the download service when the index still holds unfinished downloads. DownloadManager
+     * starts paused and only the service resumes it, so after the app was killed mid-download (the
+     * service dies with it) the queued tracks would otherwise wait forever, shown as downloading.
+     * Starting a service is refused while the app is in the background; the activity calls this again
+     * when it comes to the foreground.
+     */
+    fun resumePending() {
+        val pending = _items.value.any {
+            it.state == Download.STATE_QUEUED || it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_RESTARTING
+        }
+        if (!pending) return
+        runCatching { DownloadService.sendResumeDownloads(context, DownloadsService::class.java, false) }
     }
 
     fun add(track: Track, loudnessDb: Double?) {
