@@ -397,7 +397,8 @@ private fun PageHeader(imageUrl: String?, title: String, byline: String, onBylin
     Column(Modifier.fillMaxWidth().padding(horizontal = Gutter), horizontalAlignment = Alignment.CenterHorizontally) {
         Artwork(imageUrl, Modifier.size(232.dp).softShadow(14.dp))
         Spacer(Modifier.height(20.dp))
-        Text(title, style = t.type.headline, color = t.colors.ink, textAlign = TextAlign.Center)
+        // One line like song titles elsewhere: centred when it fits, scrolling when it is too long.
+        MarqueeText(title, t.type.headline, t.colors.ink, Modifier.fillMaxWidth(), center = true)
         if (byline.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
             Text(

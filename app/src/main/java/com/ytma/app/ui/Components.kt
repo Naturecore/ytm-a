@@ -198,13 +198,17 @@ fun Modifier.upwardShadow(height: Dp = 14.dp): Modifier = composed {
  * reads clean while it waits at its start. Text that fits stays still and unfaded.
  */
 @Composable
-fun MarqueeText(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+fun MarqueeText(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier, center: Boolean = false) {
     BoxWithConstraints(modifier) {
         val measurer = rememberTextMeasurer()
         val maxPx = constraints.maxWidth
         val textPx = remember(text, style) { measurer.measure(text, style, maxLines = 1, softWrap = false).size.width }
         if (maxPx == Constraints.Infinity || textPx <= maxPx) {
-            Text(text, style = style, color = color, maxLines = 1, softWrap = false)
+            Text(
+                text, style = style, color = color, maxLines = 1, softWrap = false,
+                textAlign = if (center) TextAlign.Center else null,
+                modifier = if (center) Modifier.fillMaxWidth() else Modifier,
+            )
             return@BoxWithConstraints
         }
         val density = LocalDensity.current
