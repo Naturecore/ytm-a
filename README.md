@@ -40,7 +40,7 @@ Tests (`-Plive` also runs the tests that call the real YouTube):
 |---|---|
 | `auth/` | Login WebView in its own `:auth` process, cookie encrypted with an Android Keystore key, SAPISIDHASH signing |
 | `innertube/` | The `WEB_REMIX` client (music.youtube.com's API): Home, library, search, album/playlist pages, radio, lyrics |
-| `stream/` | `StreamResolver`: InnerTube `/player` with the **VISIONOS** client (direct URLs, no signature deciphering or PO token), falling back to **IOS_PRODUCER**. Livestreams and networks that cut file streams use HLS (itag 234) |
+| `stream/` | `StreamResolver`: InnerTube `/player` with the **VISIONOS** client (direct URLs, no signature deciphering or PO token), falling back to **IOS_PRODUCER**. With Premium and "High quality" on, the signed-in **WEB_REMIX** player first (itag 774/141, ~256 kbps), its `sig`/`n` challenges solved by `JsSolver`: yt-dlp's EJS solver run in androidx JavaScriptSandbox (the system WebView's isolated V8). Livestreams and networks that refuse or cut file streams use HLS (itag 234) |
 | `playback/` | `GoogleVideoDataSource` (chunked `&range=` fetches of 512 KiB, re-resolves on 403), 200 MB disk cache, offline downloads, `MediaSessionService` |
 | `lyrics/` | LRCLib + YouTube Music lyrics |
 | `ui/` | Compose; theme tokens in `ui/theme` (components never hard-code colours) |
@@ -58,12 +58,15 @@ The VISIONOS/IOS_PRODUCER client definitions follow ytm-rs (`src/innertube.rs`, 
 - No Google Play Services, Firebase or analytics.
 - `allowBackup=false` and `data_extraction_rules` exclude everything, so no data goes to the cloud or another device.
 - Login happens in a separate WebView and process; the WebView is wiped after login and its metrics are off.
-- Playback is anonymous: audio stream requests are not tied to your account.
+- Playback is anonymous unless "High quality (Premium)" is on and the account has Premium: then each song's stream is requested with your account (YouTube sees what you play). Without Premium, or with the setting off, stream requests are not tied to your account.
+- With "Save listening history" on (the default), each song played is reported to your account the way music.youtube.com does (a play ping, then listening time), so it shows in your YouTube Music history, Listen again and recommendations. Turn it off in Settings to keep plays out of the account.
+- Recent searches are kept on this device (the last 15, cleared on sign-out) and listed with your account's own search history when it has one. Removing one also removes it from the account's history.
+- The JavaScript solver runs in an isolated sandbox with no network or DOM; only YouTube's player script is evaluated there.
 - LRCLib receives only the track title and artist.
 
 ## Known limitations
 
-- No Premium quality (~256 kbps) because playback is anonymous.
+- Offline downloads use the same streams, so they may fail on networks where YouTube refuses file streams.
 - Artwork of downloaded tracks lives in the image cache (64 MB) and may be gone after a long time offline.
 - On networks that cut file streams at 1 MiB, downloads do not work yet (no HLS downloads).
 

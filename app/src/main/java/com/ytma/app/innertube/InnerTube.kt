@@ -12,6 +12,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -63,8 +67,11 @@ class InnerTube(private val http: OkHttpClient, private val auth: AuthRepository
         }
     }
 
+    /** Whether a login session is in use (requests are signed with it). */
+    val signedIn: Boolean get() = auth?.session != null
+
     /** Calls `youtubei/v1/<endpoint>` with the WEB_REMIX context, signed with the login session if there is one. */
-    suspend fun call(endpoint: String, body: JsonObject, query: String = ""): JsonElement {
+    suspend fun call(endpoint: String, body: JsonObject, query: String = "", hl: String = "vi", gl: String = "VN"): JsonElement {
         val web = webConfig()
         val session = auth?.session
         val visitor = session?.visitorData ?: web.visitorData
@@ -77,8 +84,8 @@ class InnerTube(private val http: OkHttpClient, private val auth: AuthRepository
                     put("platform", "DESKTOP")
                     put("originalUrl", ORIGIN)
                     put("visitorData", visitor)
-                    put("hl", "vi")
-                    put("gl", "VN")
+                    put("hl", hl)
+                    put("gl", gl)
                     put("timeZone", tz.id)
                     put("utcOffsetMinutes", tz.getOffset(System.currentTimeMillis()) / 60_000)
                 }
@@ -124,6 +131,82 @@ class InnerTube(private val http: OkHttpClient, private val auth: AuthRepository
         return resp.collect("musicResponsiveListItemRenderer").mapNotNull(Parsers::listItem).distinctBy { it.videoId }
     }
 
+    /** Artists matching [query] (YouTube Music's "Artists" search filter). */
+    suspend fun searchArtists(query: String): List<Card.Artist> {
+        val resp = call("search", buildJsonObject {
+            put("query", query)
+            put("params", ARTISTS_FILTER)
+        })
+        return resp.collect("musicResponsiveListItemRenderer").mapNotNull(Parsers::artistItem).distinctBy { it.ref.browseId }
+    }
+
+    /** Albums matching [query] (YouTube Music's "Albums" search filter). */
+    suspend fun searchAlbums(query: String): List<Collection> {
+        val resp = call("search", buildJsonObject {
+            put("query", query)
+            put("params", ALBUMS_FILTER)
+        })
+        return resp.collect("musicResponsiveListItemRenderer").mapNotNull(Parsers::albumItem).distinctBy { it.browseId }
+    }
+
+    /** The account's recent searches, as YouTube Music lists them under an empty search box. */
+    suspend fun recentSearches(): List<RecentSearch> =
+        call("music/get_search_suggestions", buildJsonObject { put("input", "") })
+            .collect("historySuggestionRenderer").mapNotNull {
+                val text = it.at("suggestion").runsText() ?: return@mapNotNull null
+                RecentSearch(text, it.at("serviceEndpoint", "feedbackEndpoint", "feedbackToken").str)
+            }
+
+    /** The account's playlists a song can be added to (its own and collaborative ones), as YouTube Music lists them. */
+    suspend fun playlistTargets(videoId: String): List<PlaylistTarget> =
+        call("playlist/get_add_to_playlist", buildJsonObject { putJsonArray("videoIds") { add(videoId) } })
+            .collect("playlistAddToOptionRenderer").mapNotNull {
+                val id = it.at("playlistId").str?.removePrefix("VL") ?: return@mapNotNull null
+                val title = it.at("title").runsText() ?: it.at("title", "simpleText").str ?: return@mapNotNull null
+                PlaylistTarget(id, title)
+            }
+            .distinctBy { it.id }
+
+    /**
+     * Adds a song to a playlist. Returns false (and adds nothing) when the playlist already has it:
+     * YouTube Music then offers to add it again, which is the same edit with the check skipped.
+     */
+    suspend fun addToPlaylist(playlistId: String, videoId: String): Boolean {
+        val resp = call("browse/edit_playlist", buildJsonObject {
+            put("playlistId", playlistId)
+            putJsonArray("actions") {
+                add(buildJsonObject {
+                    put("action", "ACTION_ADD_VIDEO")
+                    put("addedVideoId", videoId)
+                    put("dedupeOption", "DEDUPE_OPTION_CHECK")
+                })
+            }
+        })
+        val ok = resp.at("status").str?.contains("SUCCEEDED") ?: true
+        if (!ok && resp.at("actions").toString().contains("DEDUPE_OPTION_SKIP")) return false
+        if (!ok) throw IOException("playlist edit rejected")
+        return true
+    }
+
+    /** Creates a private playlist named [title] holding [videoId]; returns its id. */
+    suspend fun createPlaylist(title: String, videoId: String): String {
+        val clean = title.filterNot { it == '<' || it == '>' }.trim() // YouTube Music rejects these characters
+        val resp = call("playlist/create", buildJsonObject {
+            put("title", clean)
+            put("description", "")
+            put("privacyStatus", "PRIVATE")
+            putJsonArray("videoIds") { add(videoId) }
+        })
+        if (resp.at("status").str?.contains("SUCCEEDED") == false) throw IOException("playlist not created")
+        return resp.at("playlistId").str ?: throw IOException("no playlist id")
+    }
+
+    /** Removes a past search from the account's search history. */
+    suspend fun forgetSearch(token: String) {
+        val resp = call("feedback", buildJsonObject { putJsonArray("feedbackTokens") { add(token) } })
+        if ((resp.at("feedbackResponses", 0, "isProcessed") as? JsonPrimitive)?.content != "true") throw IOException("search not removed")
+    }
+
     /** The personalised Home page: the first page and up to [pages] more. */
     suspend fun home(pages: Int = 3): List<Shelf> {
         var resp = call("browse", buildJsonObject { put("browseId", "FEmusic_home") })
@@ -159,7 +242,7 @@ class InnerTube(private val http: OkHttpClient, private val auth: AuthRepository
         val resp = call("browse", buildJsonObject { put("browseId", c.browseId) })
         val header = resp.collect("musicResponsiveHeaderRenderer").firstOrNull()
             ?: resp.collect("musicDetailHeaderRenderer").firstOrNull()
-        val title = header.at("title").runsText() ?: c.title
+        val title = header.at("title").runsText()?.let(Credits::title) ?: c.title
         val subtitle = listOfNotNull(
             header.at("straplineTextOne").runsText(),
             header.at("subtitle").runsText(),
@@ -170,7 +253,7 @@ class InnerTube(private val http: OkHttpClient, private val auth: AuthRepository
         var tracks = trackList(resp, maxPages)
         if (c.kind == Collection.Kind.ALBUM) {
             // Album page rows have no artist or artwork of their own: take them from the page header.
-            val artists = header.at("straplineTextOne").runsText().orEmpty()
+            val artists = Credits.artists(header.at("straplineTextOne").runsText().orEmpty())
             tracks = tracks.map {
                 it.copy(
                     artists = it.artists.ifBlank { artists },
@@ -179,7 +262,71 @@ class InnerTube(private val http: OkHttpClient, private val auth: AuthRepository
                 )
             }
         }
-        return CollectionPage(c, title, subtitle, thumb, tracks)
+        val strapline = header.at("straplineTextOne")
+        val meta = listOfNotNull(header.at("subtitle").runsText(), header.at("secondSubtitle").runsText())
+            .flatMap { it.split(" • ") }.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+        return CollectionPage(
+            c, title, subtitle, thumb, tracks,
+            artist = Parsers.links(strapline.at("runs").arr).artist,
+            byline = Credits.artists(strapline.runsText().orEmpty()),
+            meta = meta,
+        )
+    }
+
+    /**
+     * GETs a playback stats URL as the signed-in account, the way the web player reports plays and
+     * listening time. Does nothing when signed out. The URL is never logged (it identifies the play).
+     */
+    suspend fun statsPing(url: String, params: List<Pair<String, String>>) {
+        val session = auth?.session ?: return
+        val full = (url.toHttpUrlOrNull() ?: throw IOException("bad stats URL")).newBuilder()
+            .apply { params.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+        val req = Request.Builder().url(full)
+            .header("User-Agent", WEB_UA)
+            .header("Origin", ORIGIN)
+            .header("X-Origin", ORIGIN)
+            .header("Referer", "$ORIGIN/")
+            .header("Cookie", session.cookie)
+            .header("X-Goog-AuthUser", session.sessionIndex.toString())
+            .apply {
+                session.authorization(ORIGIN)?.let { header("Authorization", it) }
+                session.pageId?.let { header("X-Goog-PageId", it) }
+            }
+            .get().build()
+        withContext(Dispatchers.IO) {
+            http.newCall(req).execute().use { resp ->
+                auth.keep(session, resp.headers("Set-Cookie"))
+                if (!resp.isSuccessful) throw IOException("stats: HTTP ${resp.code}")
+            }
+        }
+    }
+
+    /** The artist and album a song links to, read from its own entry in the watch queue. */
+    suspend fun songLinks(videoId: String): SongLinks {
+        val resp = call("next", buildJsonObject {
+            put("videoId", videoId)
+            put("isAudioOnly", true)
+        })
+        val item = resp.collect("playlistPanelVideoRenderer").firstOrNull { it.at("videoId").str == videoId }
+            ?: resp.collect("playlistPanelVideoRenderer").firstOrNull()
+        return Parsers.links(item.at("longBylineText", "runs").arr)
+    }
+
+    /** An artist page: header and every shelf (top songs as rows, the rest as cards). */
+    suspend fun artistPage(ref: ArtistRef): ArtistPage {
+        val resp = call("browse", buildJsonObject { put("browseId", ref.browseId) })
+        val header = resp.collect("musicImmersiveHeaderRenderer").firstOrNull()
+            ?: resp.collect("musicVisualHeaderRenderer").firstOrNull()
+        val name = header.at("title").runsText() ?: ref.name
+        val thumb = header?.collect("thumbnails")?.firstOrNull()?.arr?.lastOrNull().at("url").str
+            ?.let { sizedThumb(it, 544) }
+        val description = header.at("description").runsText()?.takeIf { it.isNotBlank() }
+        val shelves = (resp.collect("musicShelfRenderer") + resp.collect("musicCarouselShelfRenderer")).mapNotNull(Parsers::shelf)
+        // Top songs on an artist page often leave the artist out of each row.
+        val named = shelves.map { sh ->
+            sh.copy(rows = sh.rows.map { it.copy(artists = it.artists.ifBlank { name }) })
+        }
+        return ArtistPage(ref, name, thumb, description, named)
     }
 
     /** Radio from a track (like YouTube Music's "Start radio"): songs only, videos dropped. */
@@ -243,6 +390,8 @@ class InnerTube(private val http: OkHttpClient, private val auth: AuthRepository
         /** Default cookie consent (personalisation declined), so we are not redirected to the consent page. */
         private const val CONSENT = "SOCS=CAISAiAD"
         private const val FALLBACK_VERSION = "1.20261006.10.00"
+        private const val ARTISTS_FILTER = "EgWKAQIgAWoMEA4QChADEAQQCRAF"
+        private const val ALBUMS_FILTER = "EgWKAQIYAWoMEA4QChADEAQQCRAF"
         private const val SONGS_FILTER = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
         private const val REFRESH_MS = 6 * 60 * 60 * 1000L
         private val JSON_TYPE = "application/json".toMediaType()

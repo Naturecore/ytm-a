@@ -63,9 +63,18 @@ class LiveStream(val videoId: String) : IOException("$videoId is a livestream")
  * Tier 1: the VISIONOS client returns direct URLs, no signature deciphering or PO token needed
  * (what ytm-rs uses as of December 2026).
  * Tier 2: IOS_PRODUCER, for "Made for Kids" tracks VISIONOS refuses.
+ * Before both, with Premium and the "High quality" setting: the signed-in WEB_REMIX player, whose 774 (Opus)
+ * and 141 (AAC) streams are ~256 kbps. Its URLs are ciphered, solved by [JsSolver]. This is the one request
+ * that carries the account: the others stay anonymous.
  * The interface stays the same so more tiers (NewPipe, HLS…) can plug in without touching the player.
  */
-class StreamResolver(private val http: OkHttpClient, private val innerTube: InnerTube) {
+class StreamResolver(
+    private val http: OkHttpClient,
+    private val innerTube: InnerTube,
+    private val solver: JsSolver? = null,
+    /** "High quality" setting: with Premium, play the signed-in web player's ~256 kbps stream. */
+    private val highQuality: () -> Boolean = { false },
+) {
 
     private data class Client(
         val name: String, val id: String, val version: String, val ua: String,
@@ -97,7 +106,7 @@ class StreamResolver(private val http: OkHttpClient, private val innerTube: Inne
      * client's master playlist and pick the itag 234 audio rendition, preferring the original (DEFAULT=YES).
      */
     suspend fun hlsAudioPlaylist(videoId: String): String = withContext(Dispatchers.IO) {
-        val master = resolve(videoId).hlsManifestUrl ?: throw IOException("no HLS for $videoId")
+        val master = anonymous(videoId).hlsManifestUrl ?: throw IOException("no HLS for $videoId")
         val text = http.newCall(Request.Builder().url(master).header("User-Agent", HLS_UA).build()).execute().use {
             if (!it.isSuccessful) throw IOException("HLS master: HTTP ${it.code}")
             it.body!!.string()
@@ -111,9 +120,39 @@ class StreamResolver(private val http: OkHttpClient, private val innerTube: Inne
         URI_ATTR.find(line)?.groupValues?.get(1) ?: throw IOException("HLS: missing URI")
     }
 
+    /**
+     * Whether the signed-in account has Premium: unknown (null) until the web player first answers, then
+     * whether it offered a ~256 kbps stream. Reset on sign-in/out.
+     */
+    @Volatile var premium: Boolean? = null
+
+    /** videoIds whose web stream googlevideo refused: they play the anonymous stream from now on. */
+    private val webRefused: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun refuseWeb(videoId: String) {
+        webRefused += videoId
+        cache.remove(videoId)
+    }
+
+    /** Sign-in or sign-out: what was learned about the previous account no longer holds. */
+    fun accountChanged() {
+        premium = null
+        cache.clear()
+        webRefused.clear()
+        if (innerTube.signedIn && highQuality()) solver?.warm()
+    }
+
     /** From the cache if the URL is valid for at least 5 more minutes; [fresh] skips the cache (e.g. after a 403). */
     suspend fun resolve(videoId: String, fresh: Boolean = false): AudioStream {
         if (!fresh) cache[videoId]?.takeIf { it.expiresAt - System.currentTimeMillis() > 5 * 60_000 }?.let { return it }
+        val stream = webStream(videoId) ?: anonymous(videoId)
+        cache[videoId] = stream
+        stream.loudnessDb?.let { loudness[videoId] = it; onLoudness?.invoke(videoId) }
+        return stream
+    }
+
+    /** The anonymous streams (VISIONOS, then IOS_PRODUCER), also the source of HLS. */
+    private suspend fun anonymous(videoId: String): AudioStream {
         val visitor = innerTube.visitorData()
         val stream = try {
             fetch(videoId, visitor, VISIONOS, preferOpus = true)
@@ -121,9 +160,86 @@ class StreamResolver(private val http: OkHttpClient, private val innerTube: Inne
             Log.w(TAG, "VISIONOS refused $videoId (${e.status}), trying IOS_PRODUCER")
             fetch(videoId, visitor, IOS_PRODUCER, preferOpus = false)
         }
-        cache[videoId] = stream
-        stream.loudnessDb?.let { loudness[videoId] = it; onLoudness?.invoke(videoId) }
         return stream
+    }
+
+    /**
+     * The signed-in web player's ~256 kbps stream, or null to use the anonymous one: setting off, signed out,
+     * no Premium, refused before, or the solver not prepared yet (it warms up in the background meanwhile,
+     * so the first songs after an install or a new player version play standard quality at once).
+     */
+    private suspend fun webStream(videoId: String): AudioStream? {
+        val s = solver ?: return null
+        if (!highQuality() || !innerTube.signedIn || premium == false || videoId in webRefused || videoId in liveIds) return null
+        if (!s.ready) {
+            Log.i(TAG, "$videoId: solver not ready yet, standard quality for now")
+            s.warm()
+            return null
+        }
+        return try {
+            web(videoId, s)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "high quality stream failed for $videoId ($e); using standard quality")
+            null
+        }
+    }
+
+    private suspend fun web(videoId: String, s: JsSolver): AudioStream? {
+        val player = s.player()
+        val body = buildJsonObject {
+            put("videoId", videoId)
+            putJsonObject("playbackContext") {
+                putJsonObject("contentPlaybackContext") {
+                    put("html5Preference", "HTML5_PREF_WANTS")
+                    // Without the player's signature timestamp the web player answers "UNPLAYABLE".
+                    put("signatureTimestamp", player.sts)
+                }
+            }
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+        val resp = innerTube.call("player", body, hl = "en", gl = "US")
+        val status = resp.at("playabilityStatus", "status").str ?: "UNPLAYABLE"
+        if (status != "OK") throw PlaybackRefused(status, resp.at("playabilityStatus", "reason").str ?: "no reason given")
+        if ((resp.at("videoDetails", "isLive") as? JsonPrimitive)?.booleanOrNull == true) return null
+        val formats = resp.at("streamingData", "adaptiveFormats").arr
+        // 774 (Opus) and 141 (AAC-LC) are Premium's ~256 kbps pair; without them the account has no Premium.
+        val f = listOf(774, 141).firstNotNullOfOrNull { pickTrack(formats, it) }
+        if (f == null) {
+            if (premium != false) Log.i(TAG, "account has no Premium: standard quality")
+            premium = false
+            return null
+        }
+        if (premium != true) Log.i(TAG, "account has Premium: high quality")
+        premium = true
+        val itag = f.at("itag").long!!.toInt()
+        val length = f.at("contentLength").long ?: throw IOException("web stream $itag has no length")
+
+        // Either a plain URL, or signatureCipher = s=<challenge>&sp=<param>&url=<url>.
+        val cipher = f.at("signatureCipher").str?.let { c ->
+            "http://x/?$c".toHttpUrlOrNull() ?: throw IOException("unreadable signatureCipher")
+        }
+        val raw = f.at("url").str ?: cipher?.queryParameter("url") ?: throw IOException("web stream $itag has no URL")
+        var url = raw.toHttpUrlOrNull() ?: throw IOException("unreadable stream URL")
+        val (n, sig) = s.solve(player, url.queryParameter("n"), cipher?.queryParameter("s"))
+        url = url.newBuilder().apply {
+            n?.let { setQueryParameter("n", it) }
+            sig?.let { addQueryParameter(cipher?.queryParameter("sp") ?: "signature", it) }
+        }.build()
+        Log.i(TAG, "WEB_REMIX: $videoId itag $itag (${(f.at("averageBitrate").long ?: f.at("bitrate").long ?: 0) / 1000} kbps)")
+        return AudioStream(
+            videoId = videoId,
+            url = url.toString(),
+            contentLength = length,
+            itag = itag,
+            mimeType = f.at("mimeType").str ?: "",
+            userAgent = InnerTube.WEB_UA,
+            loudnessDb = f.at("loudnessDb").double ?: resp.at("playerConfig", "audioConfig", "loudnessDb").double,
+            expiresAt = url.queryParameter("expire")?.toLongOrNull()?.times(1000) ?: (System.currentTimeMillis() + 5 * 60 * 60_000),
+            hlsManifestUrl = null,
+            client = WEB_CLIENT,
+        )
     }
 
     private fun fetch(videoId: String, visitor: String, c: Client, preferOpus: Boolean): AudioStream {
@@ -214,11 +330,12 @@ class StreamResolver(private val http: OkHttpClient, private val innerTube: Inne
 
     companion object {
         private const val TAG = "StreamResolver"
+        const val WEB_CLIENT = "WEB_REMIX"
         private val URI_ATTR = Regex("URI=\"([^\"]+)\"")
 
         /** Reads a system property only to force HLS while testing (`debug.ytma.hls`); on error treat it as unset. */
         @SuppressLint("PrivateApi")
-        private fun debugProp(key: String): String? = runCatching {
+        internal fun debugProp(key: String): String? = runCatching {
             Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, key) as String
         }.getOrNull()
 

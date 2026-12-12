@@ -27,8 +27,20 @@ fun Throwable.isNetworkFailure(): Boolean = generateSequence(this) { it.cause }.
         it is java.io.InterruptedIOException || it is javax.net.ssl.SSLException
 }
 
-/** googlevideo cut the file stream midway (the sign of a network that cuts at 1 MiB). */
-class StreamCutOff(val position: Long) : IOException("googlevideo cut the stream at byte $position")
+/**
+ * googlevideo stopped serving the file stream partway through, in a way a retry will not fix: here
+ * YouTube wants a PO token for VISIONOS file URLs past the first MiB or two. Its HLS segments play
+ * without one, so PlaybackService switches to HLS when it sees this.
+ */
+sealed class FileStreamBlocked(val videoId: String, val client: String, val position: Long, message: String) : IOException(message)
+
+/** The server cut the chunk short. */
+class StreamCutOff(videoId: String, client: String, position: Long) :
+    FileStreamBlocked(videoId, client, position, "googlevideo cut the $client stream at byte $position")
+
+/** HTTP 403 that a freshly resolved URL did not get past (an expired URL is fixed by the refresh). */
+class StreamRefused(videoId: String, client: String, position: Long) :
+    FileStreamBlocked(videoId, client, position, "googlevideo refused the $client stream at byte $position, fresh URL too")
 
 /**
  * Reads `ytm://<videoId>`: resolves the URL on open (on ExoPlayer's loader thread), then downloads
@@ -86,7 +98,7 @@ class GoogleVideoDataSource(
         if (n == -1) {
             // Server cut the chunk short: some networks cut file streams at 1 MiB. PlaybackService catches this and switches to HLS.
             closeChunk()
-            throw StreamCutOff(position)
+            throw StreamCutOff(stream!!.videoId, stream!!.client, position)
         }
         position += n
         bytesRemaining -= n
@@ -105,13 +117,18 @@ class GoogleVideoDataSource(
             .build()
         val c = http.newCall(req).also { call = it }
         val r = c.execute()
-        if (r.code == 403 && !refreshed) {
+        if ((r.code == 403 || position >= REFUSE_FROM) && !refreshed) {
             // URL expired: get a fresh one and retry this chunk exactly once.
             Log.w("GoogleVideo", "403 at byte $position, requesting a fresh URL")
             r.close()
             refreshed = true
             stream = runBlocking { resolver.resolve(s.videoId, fresh = true) }
             return openChunk()
+        }
+        if (r.code == 403 || position >= REFUSE_FROM) {
+            r.close()
+            Log.w("GoogleVideo", "403 at byte $position with a fresh URL too")
+            throw StreamRefused(s.videoId, s.client, position)
         }
         if (!r.isSuccessful) {
             r.close()
@@ -149,5 +166,11 @@ class GoogleVideoDataSource(
     companion object {
         /** 512 KiB per chunk: small enough not to be throttled, large enough for few requests. */
         private const val CHUNK = 512L * 1024
+
+        /**
+         * Testing only: `adb shell setprop debug.ytma.refuse <byte>` answers every chunk from that byte on
+         * as HTTP 403, fresh URLs too, the way YouTube does where it wants a PO token. Read at startup.
+         */
+        private val REFUSE_FROM: Long = StreamResolver.debugProp("debug.ytma.refuse")?.toLongOrNull() ?: Long.MAX_VALUE
     }
 }

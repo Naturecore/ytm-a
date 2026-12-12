@@ -10,7 +10,13 @@ import com.ytma.app.YtmApp
 import com.ytma.app.auth.AuthState
 import com.ytma.app.auth.NotSignedIn
 import com.ytma.app.innertube.AccountInfo
+import com.ytma.app.innertube.ArtistPage
+import com.ytma.app.innertube.ArtistRef
 import com.ytma.app.innertube.Collection
+import com.ytma.app.innertube.RecentSearch
+import com.ytma.app.innertube.PlaylistTarget
+import com.ytma.app.innertube.SearchResults
+import com.ytma.app.innertube.SongLinks
 import com.ytma.app.innertube.CollectionPage
 import com.ytma.app.innertube.Shelf
 import com.ytma.app.innertube.Track
@@ -29,6 +35,11 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 
 /** Data loaded from the network: loading, loaded, or failed. Reloading keeps the old data so the screen does not flicker. */
 data class Loadable<T>(val loading: Boolean = false, val data: T? = null, val error: String? = null)
@@ -49,10 +60,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val liked = MutableStateFlow(Loadable<List<Track>>())
     val playlists = MutableStateFlow(Loadable<List<Collection>>())
     val albums = MutableStateFlow(Loadable<List<Collection>>())
-    val search = MutableStateFlow(Loadable<List<Track>>())
+    val search = MutableStateFlow(Loadable<SearchResults>())
 
     /** Opened album/playlist pages by browseId: going back needs no reload. */
     val pages = MutableStateFlow<Map<String, Loadable<CollectionPage>>>(emptyMap())
+
+    /** Opened artist pages by channel id. */
+    val artistPages = MutableStateFlow<Map<String, Loadable<ArtistPage>>>(emptyMap())
+
+    /** Artist/album links of songs looked up from now playing, by videoId. */
+    private val links = HashMap<String, SongLinks>()
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
@@ -209,7 +226,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun signOut() = viewModelScope.launch { auth.signOut() }
+    fun signOut() = viewModelScope.launch { settings.clearRecentSearches(); auth.signOut() }
 
     fun loadHome() = load(home) { innerTube.home() }
 
@@ -240,13 +257,109 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun openArtist(ref: ArtistRef, refresh: Boolean = false) {
+        val cur = artistPages.value[ref.browseId]
+        if (!refresh && cur != null && (cur.loading || cur.data != null)) return
+        artistPages.update { it + (ref.browseId to Loadable(loading = true, data = cur?.data)) }
+        viewModelScope.launch {
+            val next = try {
+                guarded { innerTube.artistPage(ref) }?.let { Loadable(data = it) } ?: return@launch
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "artist page failed", e)
+                Loadable(data = cur?.data, error = e.friendly(app))
+            }
+            artistPages.update { it + (ref.browseId to next) }
+        }
+    }
+
+    /** The artist and album [videoId] links to (looked up once per song); null when offline or unknown. */
+    suspend fun songLinks(videoId: String): SongLinks? = links[videoId] ?: try {
+        innerTube.songLinks(videoId).also { links[videoId] = it }
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        Log.w(TAG, "song links failed: $e")
+        null
+    }
+
     fun onQueryChange(q: String) { _query.value = q }
 
     fun search() {
         val q = _query.value.trim()
         if (q.isEmpty()) return
         searchJob?.cancel()
-        searchJob = load(search) { innerTube.searchSongs(q) }
+        settings.addRecentSearch(q)
+        searchJob = load(search) {
+            coroutineScope {
+                // Both searches at once; artists are a bonus, so their failure leaves just the songs.
+                val artists = async { runCatching { innerTube.searchArtists(q) }.getOrDefault(emptyList()) }
+                val albums = async { runCatching { innerTube.searchAlbums(q) }.getOrDefault(emptyList()) }
+                val songs = innerTube.searchSongs(q)
+                SearchResults(artists.await().take(8), albums.await().take(10), songs)
+            }.also { loadRecent() } // the search just made is now the most recent one
+        }
+    }
+
+    // ---- Playlists: add a song, or make a new playlist with it ----
+
+    suspend fun playlistTargets(videoId: String): List<PlaylistTarget> = innerTube.playlistTargets(videoId)
+
+    /** Adds [track] to [target]; false when it was already there. Refreshes what shows that playlist. */
+    suspend fun addToPlaylist(target: PlaylistTarget, track: Track): Boolean =
+        innerTube.addToPlaylist(target.id, track.videoId).also { if (it) playlistChanged(target.id) }
+
+    /** Makes a private playlist named [title] holding [track]. */
+    suspend fun createPlaylist(title: String, track: Track) {
+        val id = innerTube.createPlaylist(title, track.videoId)
+        playlistChanged(id)
+    }
+
+    private fun playlistChanged(id: String) {
+        pages.update { it - "VL$id" - id }
+        if (playlists.value.data != null) load(playlists) { innerTube.libraryPlaylists() }
+    }
+
+    /** The account's recent searches (empty when its search history is off or paused). */
+    private val accountRecent = MutableStateFlow<List<RecentSearch>>(emptyList())
+
+    /**
+     * Recent searches shown while the search box is empty: the account's own history from YouTube Music;
+     * only when that is empty (history off or paused) the searches made on this device.
+     */
+    val recent: StateFlow<List<RecentSearch>> = combine(settings.recentSearches, accountRecent) { local, account ->
+        account.ifEmpty { local.map { RecentSearch(it, null) } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun loadRecent() {
+        if (auth.session == null) return
+        viewModelScope.launch {
+            runCatching { innerTube.recentSearches() }
+                .onSuccess { accountRecent.value = it }
+                .onFailure { if (it is CancellationException) throw it; Log.w(TAG, "recent searches failed: $it") }
+        }
+    }
+
+    /** Search [text] again (a recent search tapped). */
+    fun searchFor(text: String) {
+        _query.value = text
+        search()
+    }
+
+    /** Removes a recent search from this device and, when it is there too, from the account's history. */
+    fun forgetRecent(item: RecentSearch) {
+        settings.removeRecentSearch(item.text)
+        val token = item.forgetToken ?: return
+        val before = accountRecent.value
+        accountRecent.value = before.filterNot { it.text.equals(item.text, ignoreCase = true) }
+        viewModelScope.launch {
+            try {
+                innerTube.forgetSearch(token)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "forget search failed: $e")
+                accountRecent.value = before
+            }
+        }
     }
 
     private fun <T> load(target: MutableStateFlow<Loadable<T>>, fetch: suspend () -> T): Job =

@@ -16,6 +16,8 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -55,6 +57,7 @@ class PlaybackService : MediaSessionService() {
     private var retryJob: Job? = null
     private var retries = 0
     private lateinit var exo: ExoPlayer
+    private lateinit var reporter: PlayReporter
 
     override fun onCreate() {
         super.onCreate()
@@ -80,7 +83,10 @@ class PlaybackService : MediaSessionService() {
         }
 
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(RoutingDataSource.Factory(progressive, hls)))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(RoutingDataSource.Factory(progressive, hls))
+                    .setLoadErrorHandlingPolicy(NoRetryWhenBlocked),
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 /* handleAudioFocus = */ true,
@@ -89,6 +95,7 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         exo = player
+        reporter = PlayReporter(app.innerTube, app.solver, scope) { app.settings.reportHistory.value }
         // Audio only: never fetch video (the HLS master also lists video streams).
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
@@ -96,6 +103,7 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 applyVolume(player)
+                reporter.onItem(player)
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                     // The user set a new queue: drop any radio still loading for the old one.
                     radioJob?.cancel()
@@ -187,8 +195,17 @@ class PlaybackService : MediaSessionService() {
             }
             return
         }
-        if (causes.any { it is StreamCutOff } && !resolver.preferHls) {
-            Log.w(TAG, "network cut the file stream midway: switching to HLS")
+        val blocked = causes.firstNotNullOfOrNull { it as? FileStreamBlocked }
+        if (blocked != null && blocked.client == StreamResolver.WEB_CLIENT && player.currentMediaItem?.mediaId == blocked.videoId) {
+            // The signed-in web stream was refused: this song plays the anonymous stream, from where it stopped.
+            Log.w(TAG, "${blocked.message}: standard quality for ${blocked.videoId}")
+            resolver.refuseWeb(blocked.videoId)
+            player.prepare()
+            player.play()
+            return
+        }
+        if (blocked != null && !resolver.preferHls) {
+            Log.w(TAG, "file stream blocked midway (${blocked.message}): switching to HLS")
             resolver.preferHls = true
             switchToHls(player)
             return
@@ -328,4 +345,12 @@ class PlaybackService : MediaSessionService() {
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
         )
     }
+}
+
+/** A blocked file stream will not unblock on retry: surface it at once so the player switches to HLS. */
+@UnstableApi
+private object NoRetryWhenBlocked : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (generateSequence<Throwable>(info.exception) { it.cause }.any { it is FileStreamBlocked }) androidx.media3.common.C.TIME_UNSET
+        else super.getRetryDelayMsFor(info)
 }

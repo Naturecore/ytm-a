@@ -15,6 +15,15 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.ytma.app.auth.AuthRepository
+import com.ytma.app.auth.AuthState
+import com.ytma.app.stream.JsSolver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import com.ytma.app.auth.CookieVault
 import com.ytma.app.innertube.InnerTube
 import com.ytma.app.lyrics.LyricsRepository
@@ -40,9 +49,10 @@ class YtmApp : Application(), SingletonImageLoader.Factory {
     val network by lazy { NetworkMonitor(this) }
     val auth by lazy { AuthRepository(http, CookieVault(this)) }
     val innerTube by lazy { InnerTube(http, auth) }
-    val resolver by lazy { StreamResolver(http, innerTube) }
-
     val settings by lazy { Settings(this) }
+    /** YouTube's player script, run in a sandbox: solves stream signatures and gives the signatureTimestamp. */
+    val solver by lazy { JsSolver(this, http) }
+    val resolver by lazy { StreamResolver(http, innerTube, solver) { settings.highQuality.value } }
     val lyrics by lazy { LyricsRepository(http, innerTube) { settings.lrclib.value } }
 
     /** One database for the index of both caches and the download list. */
@@ -60,6 +70,23 @@ class YtmApp : Application(), SingletonImageLoader.Factory {
     val downloads by lazy {
         Downloads(this, database, GoogleVideoDataSource.Factory(http, resolver), settings.wifiOnly.value) { id, db ->
             resolver.loudness[id] = db
+        }
+    }
+
+    /** App-wide work that outlives screens: following the account for the stream resolver. */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    override fun onCreate() {
+        super.onCreate()
+        // Another account (or none), or the high quality setting turned on: forget what was learned about
+        // Premium and prepare the web player's solver ahead of the first song. Cookie refreshes are not changes.
+        appScope.launch {
+            combine(
+                auth.state.map { (it as? AuthState.SignedIn)?.session?.let { s -> s.sessionIndex to s.pageId to s.get("SAPISID") } },
+                settings.highQuality.state,
+            ) { account, hq -> account to hq }
+                .distinctUntilChanged()
+                .collect { resolver.accountChanged() }
         }
     }
 

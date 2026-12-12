@@ -1,0 +1,6 @@
+yt-dlp/ejs solver (assets/ejs/yt.solver.*.min.js), taken from grapedjuice/ytm-rs.
+
+ejs: Unlicense (public domain), https://github.com/yt-dlp/ejs
+Bundled in yt.solver.lib.min.js, with their license texts in the file header:
+- meriyah 6.1.4: ISC
+- astring 1.9.0: MIT

@@ -22,13 +22,12 @@
     <string name="albums_empty">No saved albums yet</string>
     <string name="downloads_empty">Nothing downloaded yet.\nTap the download button on the player or on an album/playlist page.</string>
     <string name="download_failed">Failed</string>
-    <string name="search_hint">Search songs</string>
+    <string name="search_hint">Search songs, artists, albums…</string>
     <string name="search_empty">No songs found</string>
     <string name="collection_empty">No songs</string>
     <string name="download_all">Download all</string>
 
     <!-- Player -->
-    <string name="error_prefix">Error: %1$s</string>
     <string name="retry">Retry</string>
     <string name="loading">Loading…</string>
     <string name="live">LIVE</string>
@@ -40,10 +39,10 @@
     <string name="no_lyrics">No lyrics for this track</string>
 
     <!-- Settings -->
-    <string name="settings">Settings</string>
-    <string name="settings_account">Account</string>
     <string name="sign_out">Sign out</string>
     <string name="settings_playback">Playback</string>
+    <string name="high_quality_title">High quality (Premium)</string>
+    <string name="high_quality_desc">With YouTube Music Premium, play about 256 kbps. Songs are then requested with your account, so YouTube sees what you play. Off, or without Premium, playback stays anonymous (about 130 kbps).</string>
     <string name="normalize_title">Loudness normalization</string>
     <string name="normalize_desc">Turn down tracks mastered too loud, using YouTube\'s measurements, so everything plays at a similar level.</string>
     <string name="settings_lyrics">Lyrics</string>
@@ -68,4 +67,50 @@
     <string name="err_play_offline">Network connection lost, retrying automatically</string>
     <string name="err_play_timeout">The network is slow, retrying automatically</string>
     <string name="err_play_http">YouTube refused the audio stream, retrying automatically</string>
+    <!-- Editorial redesign -->
+    <string name="tab_settings">Settings</string>
+    <string name="greeting_morning">Good morning</string>
+    <string name="greeting_afternoon">Good afternoon</string>
+    <string name="greeting_evening">Good evening</string>
+    <string name="login_kicker">A private music player</string>
+    <string name="account_subtitle">Signed in to YouTube Music</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="now_playing">Now playing</string>
+    <string name="lyrics">Lyrics</string>
+    <string name="play">Play</string>
+    <string name="shuffle">Shuffle</string>
+    <string name="download">Download</string>
+    <string name="downloaded">Downloaded</string>
+    <string name="sleep_timer">Sleep timer</string>
+    <string name="play_next">Play next</string>
+    <string name="queued_next">Added to play next</string>
+    <string name="artist_top_songs">Top songs</string>
+    <string name="open_artist">Artist</string>
+    <string name="report_history_title">Save listening history</string>
+    <string name="report_history_desc">Songs played here appear in your YouTube Music history, Listen again and recommendations, like the official app.</string>
+    <string name="search_artists">Artists</string>
+    <string name="search_songs">Songs</string>
+    <string name="search_albums">Albums</string>
+    <string name="recent_searches">Recent searches</string>
+    <string name="remove_search">Remove from search history</string>
+    <string name="track_options">Track options</string>
+    <string name="add_to_queue">Add to queue</string>
+    <string name="queued_end">Added to queue</string>
+    <string name="downloading">Downloading…</string>
+    <string name="queue">Up next</string>
+    <string name="remove_from_queue">Remove from queue</string>
+    <string name="reorder">Hold and drag to reorder</string>
+    <string name="add_to_playlist">Add to playlist</string>
+    <string name="new_playlist">New playlist</string>
+    <string name="playlist_name_hint">Playlist name</string>
+    <string name="playlist_private_note">Private: only you can see it. Change this on YouTube Music.</string>
+    <string name="cancel">Cancel</string>
+    <string name="create">Create</string>
+    <string name="added_to_playlist">Added to %1$s</string>
+    <string name="already_in_playlist">Already in %1$s</string>
+    <string name="playlist_created">Created %1$s</string>
+    <string name="playlist_error">Couldn’t update the playlist. Try again.</string>
 </resources>

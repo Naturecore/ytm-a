@@ -40,7 +40,7 @@ Test (`-Plive` chạy thêm các test gọi YouTube thật):
 |---|---|
 | `auth/` | WebView đăng nhập trong tiến trình riêng `:auth`, cookie mã hóa bằng khóa Android Keystore, ký request bằng SAPISIDHASH |
 | `innertube/` | Client `WEB_REMIX` (API của music.youtube.com): Home, thư viện, tìm kiếm, trang album/playlist, radio, lời bài hát |
-| `stream/` | `StreamResolver`: InnerTube `/player` với client **VISIONOS** (URL trực tiếp, không cần giải signature hay PO token), bị từ chối thì thử **IOS_PRODUCER**. Livestream và mạng cắt luồng file dùng HLS (itag 234) |
+| `stream/` | `StreamResolver`: InnerTube `/player` với client **VISIONOS** (URL trực tiếp, không cần giải signature hay PO token), bị từ chối thì thử **IOS_PRODUCER**. Khi có Premium và bật "Chất lượng cao", dùng trước player **WEB_REMIX** đã đăng nhập (itag 774/141, ~256 kbps); chữ ký `sig`/`n` được giải bằng `JsSolver`: bộ giải EJS của yt-dlp chạy trong androidx JavaScriptSandbox (V8 tách biệt của WebView hệ thống). Livestream và mạng từ chối hoặc cắt luồng file dùng HLS (itag 234) |
 | `playback/` | `GoogleVideoDataSource` (tải theo khúc `&range=` 512 KiB, gặp 403 thì phân giải lại), cache đĩa 200 MB, tải offline, `MediaSessionService` |
 | `lyrics/` | LRCLib và lời của YouTube Music |
 | `ui/` | Compose; bộ token theme ở `ui/theme` (component không viết cứng màu) |
@@ -58,12 +58,15 @@ Test (`-Plive` chạy thêm các test gọi YouTube thật):
 - Không Google Play Services, Firebase hay analytics.
 - `allowBackup=false` và `data_extraction_rules` loại trừ mọi thứ, nên dữ liệu không lên cloud hay sang máy khác.
 - Đăng nhập trong WebView và tiến trình riêng; WebView bị xóa sạch sau khi đăng nhập, metrics của WebView tắt.
-- Phát nhạc ẩn danh: request lấy luồng nhạc không gắn với tài khoản.
+- Phát nhạc ẩn danh, trừ khi bật "Chất lượng cao (Premium)" và tài khoản có Premium: khi đó luồng của từng bài được lấy bằng tài khoản (YouTube biết bạn nghe gì). Không có Premium hoặc tắt tùy chọn thì request lấy luồng không gắn với tài khoản.
+- Khi bật "Ghi lịch sử nghe" (mặc định), mỗi bài phát được báo về tài khoản giống music.youtube.com (một lần báo phát, rồi thời gian đã nghe), nên hiện trong lịch sử YouTube Music, mục Nghe lại và gợi ý. Tắt trong Cài đặt nếu không muốn bài nghe gắn với tài khoản.
+- Tìm kiếm gần đây được lưu trên máy (15 lần gần nhất, xóa khi đăng xuất) và hiện chung với lịch sử tìm kiếm của tài khoản nếu có. Xóa một mục cũng xóa nó khỏi lịch sử của tài khoản.
+- Bộ giải JavaScript chạy trong sandbox tách biệt, không có mạng hay DOM; chỉ script player của YouTube được chạy trong đó.
 - LRCLib chỉ nhận tên bài và nghệ sĩ.
 
 ## Giới hạn đã biết
 
-- Chưa có chất lượng Premium (~256 kbps) vì phát ẩn danh.
+- Tải offline dùng cùng luồng, nên có thể lỗi ở mạng mà YouTube từ chối luồng file.
 - Ảnh bìa của bài đã tải nằm trong cache ảnh (64 MB), có thể mất khi offline lâu.
 - Mạng cắt luồng file ở 1 MiB thì chưa tải offline được (chưa có tải qua HLS).
 
